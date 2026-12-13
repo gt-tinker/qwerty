@@ -121,6 +121,8 @@ dependencies = [
 [[package]]
 name = "heap_master"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d510701d3bdcfbb5d95aa549358401c24aff358f4c3d9f24e467705231adad2c"
 
 [[package]]
 name = "itertools"

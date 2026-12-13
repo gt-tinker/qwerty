@@ -1662,17 +1662,41 @@ impl TypeCheckable for qpu::Expr {
             qpu::Expr::UnitLiteral(unit_lit) => unit_lit.typecheck(),
             qpu::Expr::EmbedClassical(embed) => embed.typecheck(env),
             qpu::Expr::Adjoint(adj) => adj.typecheck(env),
-            qpu::Expr::Pipe(pipe) => pipe.typecheck_heap(env, spawner).await,
-            qpu::Expr::Compose(compose) => compose.typecheck_heap(env, spawner).await,
+            qpu::Expr::Pipe(pipe) => {
+                spawner
+                    .heapify(pipe.typecheck_heap(env, spawner.clone()))
+                    .await
+            }
+            qpu::Expr::Compose(compose) => {
+                spawner
+                    .heapify(compose.typecheck_heap(env, spawner.clone()))
+                    .await
+            }
             qpu::Expr::Measure(measure) => measure.typecheck(),
             qpu::Expr::Discard(discard) => discard.typecheck(),
-            qpu::Expr::Tensor(tensor) => tensor.typecheck_heap(env, spawner).await,
-            qpu::Expr::Tilt(tilt) => tilt.typecheck_heap(env, spawner.clone()).await,
+            qpu::Expr::Tensor(tensor) => {
+                spawner
+                    .heapify(tensor.typecheck_heap(env, spawner.clone()))
+                    .await
+            }
+            qpu::Expr::Tilt(tilt) => {
+                spawner
+                    .heapify(tilt.typecheck_heap(env, spawner.clone()))
+                    .await
+            }
             qpu::Expr::BasisTranslation(btrans) => btrans.typecheck(),
-            qpu::Expr::Predicated(pred) => pred.typecheck_heap(env, spawner.clone()).await,
+            qpu::Expr::Predicated(pred) => {
+                spawner
+                    .heapify(pred.typecheck_heap(env, spawner.clone()))
+                    .await
+            }
             qpu::Expr::NonUniformSuperpos(superpos) => superpos.typecheck(),
             qpu::Expr::Ensemble(ensemble) => ensemble.typecheck(),
-            qpu::Expr::Conditional(cond) => cond.typecheck_heap(env, spawner).await,
+            qpu::Expr::Conditional(cond) => {
+                spawner
+                    .heapify(cond.typecheck_heap(env, spawner.clone()))
+                    .await
+            }
             qpu::Expr::QLitExpr(QLitExpr { qlit, .. }) => qlit.typecheck(),
             qpu::Expr::BitLiteral(bit_lit) => bit_lit.typecheck(),
             qpu::Expr::QubitRef(qref) => qref.typecheck(),
