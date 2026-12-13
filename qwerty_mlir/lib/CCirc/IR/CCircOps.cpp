@@ -38,6 +38,8 @@ uint64_t modular_inverse(uint64_t a, uint64_t m) {
     return (x % m + m) % m;
 }
 
+// when finding double negation, cancel it out.
+// ~(~a) -> a
 struct DoubleNegationPattern : public mlir::OpRewritePattern<ccirc::NotOp> {
     using OpRewritePattern<ccirc::NotOp>::OpRewritePattern;
 
@@ -55,6 +57,416 @@ struct DoubleNegationPattern : public mlir::OpRewritePattern<ccirc::NotOp> {
     }
 };
 
+// ~0 -> 1
+// ~1 -> 0
+// ~101 -> 010
+struct NegateConstantPattern : public mlir::OpRewritePattern<ccirc::NotOp> {
+    using OpRewritePattern<ccirc::NotOp>::OpRewritePattern;
+
+    mlir::LogicalResult matchAndRewrite(ccirc::NotOp op,
+                                        mlir::PatternRewriter &rewriter) const override {
+        ccirc::ConstantOp upstream_const =
+            op.getOperand().getDefiningOp<ccirc::ConstantOp>();
+
+        if (!upstream_const) {
+            return mlir::failure();
+        }
+
+        llvm::APInt value = upstream_const.getValue();
+
+        value.flipAllBits();
+
+        rewriter.replaceOpWithNewOp<ccirc::ConstantOp>(op, value);
+        return mlir::success();
+    }
+};
+
+// if there is zero in either op parameter (and(0, x)), turn into constant 0.
+// since AND is commutative, this should handle and(x, 0) as well.
+struct AndWithZeroPattern : public mlir::OpRewritePattern<ccirc::AndOp> {
+    using OpRewritePattern<ccirc::AndOp>::OpRewritePattern;
+
+    mlir::LogicalResult matchAndRewrite(ccirc::AndOp op,
+                                        mlir::PatternRewriter &rewriter) const override {
+        mlir::Value lhs = op.getLeft();
+        mlir::Value rhs = op.getRight();
+        bool isZeroOperand = false;
+
+        // Check if the left-hand side is a constant zero
+        if (auto lhsConst = lhs.getDefiningOp<ccirc::ConstantOp>()) {
+            if (lhsConst.getValue().isZero()) {
+                isZeroOperand = true;
+            }
+        }
+
+        // If not, check if the right-hand side is a constant zero
+        if (!isZeroOperand) {
+            if (auto rhsConst = rhs.getDefiningOp<ccirc::ConstantOp>()) {
+                if (rhsConst.getValue().isZero()) {
+                    isZeroOperand = true;
+                }
+            }
+        }
+
+        // If either operand is zero, the result is zero
+        if (isZeroOperand) {
+            rewriter.replaceOpWithNewOp<ccirc::ConstantOp>(op, llvm::APInt(op.getType().getDim(), 0));
+            return mlir::success();
+        }
+
+        return mlir::failure();
+    }
+};
+
+// and(1, x) -> x
+// since AND is commutative, this should also handle and(x, 1)
+struct AndWithOnePattern : public mlir::OpRewritePattern<ccirc::AndOp> {
+    using OpRewritePattern<ccirc::AndOp>::OpRewritePattern;
+
+    mlir::LogicalResult matchAndRewrite(ccirc::AndOp op,
+                                        mlir::PatternRewriter &rewriter) const override {
+        mlir::Value lhs = op.getLeft();
+        mlir::Value rhs = op.getRight();
+        mlir::Value otherOperand = nullptr;
+
+        // Check if lhs is a constant one
+        if (auto lhsConst = lhs.getDefiningOp<ccirc::ConstantOp>()) {
+            if (lhsConst.getValue().isAllOnes()) {
+                otherOperand = rhs;
+            }
+        }
+        // If not, check if rhs is a constant one
+        else if (auto rhsConst = rhs.getDefiningOp<ccirc::ConstantOp>()) {
+            if (rhsConst.getValue().isAllOnes()) {
+                otherOperand = lhs;
+            }
+        }
+
+        // If we found a constant one, replace the AND op with the other operand
+        if (otherOperand) {
+            rewriter.replaceOp(op, otherOperand);
+            return mlir::success();
+        }
+
+        return mlir::failure();
+    }
+};
+
+// and(x, x) -> x
+struct DoubleAndPattern : public mlir::OpRewritePattern<ccirc::AndOp> {
+    using OpRewritePattern<ccirc::AndOp>::OpRewritePattern;
+
+    mlir::LogicalResult matchAndRewrite(ccirc::AndOp op,
+                                        mlir::PatternRewriter &rewriter) const override {
+        if (op.getLeft() == op.getRight()) {
+            rewriter.replaceOp(op, op.getLeft());
+            return mlir::success();
+        }
+        return mlir::failure();
+    }
+};
+
+// and(x, not(x)) -> 0
+// since AND is commutative, this should also handle and(not(x), x)
+struct AndWithNegationPattern : public mlir::OpRewritePattern<ccirc::AndOp> {
+    using OpRewritePattern<ccirc::AndOp>::OpRewritePattern;
+
+    mlir::LogicalResult matchAndRewrite(ccirc::AndOp op,
+                                        mlir::PatternRewriter &rewriter) const override {
+        mlir::Value lhs = op.getLeft();
+        mlir::Value rhs = op.getRight();
+        bool match = false;
+
+        // Check for the pattern and(x, not(x))
+        if (auto rhsNot = rhs.getDefiningOp<ccirc::NotOp>()) {
+            if (rhsNot.getOperand() == lhs) {
+                match = true;
+            }
+        }
+        // Check for the pattern and(not(x), x)
+        else if (auto lhsNot = lhs.getDefiningOp<ccirc::NotOp>()) {
+            if (lhsNot.getOperand() == rhs) {
+                match = true;
+            }
+        }
+
+        // If a match is found, replace the AND op with a constant 0
+        if (match) {
+            rewriter.replaceOpWithNewOp<ccirc::ConstantOp>(op, llvm::APInt(op.getType().getDim(), 0));
+            return mlir::success();
+        }
+
+        return mlir::failure();
+    }
+};
+
+// parity(x) -> x
+struct ParitySingleOperandPattern : public mlir::OpRewritePattern<ccirc::ParityOp> {
+    using OpRewritePattern<ccirc::ParityOp>::OpRewritePattern;
+
+    mlir::LogicalResult matchAndRewrite(ccirc::ParityOp op,
+                                        mlir::PatternRewriter &rewriter) const override {
+        // Check if there is exactly one operand
+        if (op.getOperands().size() == 1) {
+            rewriter.replaceOp(op, op.getOperands()[0]);
+            return mlir::success();
+        }
+        return mlir::failure();
+    }
+};
+
+// parity(0, x1, ..., xn) -> parity(x1, ..., xn)
+// Since 0 XOR x = x, any 0 operands can be removed
+struct ParityWithZeroPattern : public mlir::OpRewritePattern<ccirc::ParityOp> {
+    using OpRewritePattern<ccirc::ParityOp>::OpRewritePattern;
+
+    mlir::LogicalResult matchAndRewrite(ccirc::ParityOp op,
+                                        mlir::PatternRewriter &rewriter) const override {
+        llvm::SmallVector<mlir::Value> newOperands;
+        bool foundZero = false;
+
+        // Collect all non-zero operands
+        for (mlir::Value operand : op.getOperands()) {
+            if (auto constOp = operand.getDefiningOp<ccirc::ConstantOp>()) {
+                if (constOp.getValue().isZero()) {
+                    foundZero = true;
+                    continue;
+                }
+            }
+            newOperands.push_back(operand);
+        }
+
+        if (!foundZero) {
+            return mlir::failure();
+        }
+
+        // If all operands were zeros (parity(0) or parity(0, 0)) the result is 0
+        if (newOperands.empty()) {
+            unsigned bitWidth = op.getType().getDim();
+            rewriter.replaceOpWithNewOp<ccirc::ConstantOp>(op, llvm::APInt(bitWidth, 0));
+        } else {
+            // Otherwise create a new parity op without the zeros
+            rewriter.replaceOpWithNewOp<ccirc::ParityOp>(op, op.getType(), newOperands);
+        }
+        return mlir::success();
+    }
+};
+
+
+// parity(x, x, y1, ..., yn) -> parity(y1, ..., yn)
+// Since x XOR x = 0, any pair of identical operands cancels out
+struct ParityWithOnePattern : public mlir::OpRewritePattern<ccirc::ParityOp> {
+    using OpRewritePattern<ccirc::ParityOp>::OpRewritePattern;
+
+    mlir::LogicalResult matchAndRewrite(ccirc::ParityOp op,
+                                        mlir::PatternRewriter &rewriter) const override {
+        llvm::SmallVector<mlir::Value> newOperands;
+        bool foundOne = false;
+        bool negate = false;
+
+        // Collect all non-zero operands
+        for (mlir::Value operand : op.getOperands()) {
+            if (auto constOp = operand.getDefiningOp<ccirc::ConstantOp>()) {
+                if (constOp.getValue().isAllOnes()) {
+                    foundOne = true;
+                    negate = !negate;
+                    continue;
+                }
+            }
+            newOperands.push_back(operand);
+        }
+
+        if (!foundOne) {
+            return mlir::failure();
+        }
+
+        if (newOperands.empty()) {
+            unsigned bitWidth = op.getType().getDim();
+            rewriter.replaceOpWithNewOp<ccirc::ConstantOp>(op, llvm::APInt(bitWidth, negate ? 1 : 0));
+        } else {
+            mlir::Value parity_result = ccirc::ParityOp::create(rewriter, op.getLoc(), newOperands).getResult();
+            if (negate) {
+                rewriter.replaceOpWithNewOp<ccirc::NotOp>(op, parity_result);
+            } else {
+                rewriter.replaceOp(op, parity_result);
+            }
+        }
+        return mlir::success();
+    }
+};
+
+// parity(x, x, y1, y2, ..., yn) -> parity(y1, y2, ..., yn)
+struct ParityWithDuplicates : public mlir::OpRewritePattern<ccirc::ParityOp> {
+    using OpRewritePattern<ccirc::ParityOp>::OpRewritePattern;
+
+    mlir::LogicalResult matchAndRewrite(ccirc::ParityOp op,
+                                        mlir::PatternRewriter &rewriter) const override {
+        llvm::SmallDenseSet<mlir::Value, 8> newOperands;
+
+        for (mlir::Value operand : op.getOperands()) {
+            auto ops = newOperands.find(operand);
+            if (ops != newOperands.end()) {
+                newOperands.erase(ops);
+            } else {
+                newOperands.insert(operand);
+            }
+        }
+
+        if (newOperands.size() == op.getOperands().size()) {
+            return mlir::failure();
+        }
+
+        llvm::SmallVector<mlir::Value> replacements;
+        for (mlir::Value operand : op.getOperands()) {
+            auto ops = newOperands.find(operand);
+            if (ops != newOperands.end()) {
+                replacements.push_back(operand);
+                newOperands.erase(ops);
+            }
+        }
+
+        if (replacements.empty()) {
+            unsigned bitWidth = op.getType().getDim();
+            llvm::APInt zero(bitWidth, 0);
+            rewriter.replaceOpWithNewOp<ccirc::ConstantOp>(op, std::move(zero));
+        } else {
+            rewriter.replaceOpWithNewOp<ccirc::ParityOp>(op, replacements);
+        }
+        return mlir::success();
+    }
+};
+
+// parity(parity(x1, x2), y1, y2) -> parity(x1, x2, y1, y2)
+struct NestedParityPattern : public mlir::OpRewritePattern<ccirc::ParityOp> {
+    using OpRewritePattern<ccirc::ParityOp>::OpRewritePattern;
+
+    mlir::LogicalResult matchAndRewrite(ccirc::ParityOp op,
+                                        mlir::PatternRewriter &rewriter) const override {
+        llvm::SmallVector<mlir::Value> newOperands;
+        bool nested = false;
+
+        for (mlir::Value operand : op.getOperands()) {
+            if (auto innerParityOp = operand.getDefiningOp<ccirc::ParityOp>()) {
+                newOperands.append(innerParityOp.getOperands().begin(),
+                                   innerParityOp.getOperands().end());
+                nested = true;
+            } else {
+                newOperands.push_back(operand);
+            }
+        }
+
+        if (!nested) {
+            return mlir::failure();
+        }
+
+        rewriter.replaceOpWithNewOp<ccirc::ParityOp>(op, op.getType(), newOperands);
+        return mlir::success();
+    }
+};
+
+struct PushNotThroughParity : public mlir::OpRewritePattern<ccirc::ParityOp> {
+    using OpRewritePattern<ccirc::ParityOp>::OpRewritePattern;
+
+    mlir::LogicalResult matchAndRewrite(ccirc::ParityOp op,
+                                        mlir::PatternRewriter &rewriter) const override {
+        if (op.getResult().getType().getDim() != 1) {
+            // TODO: support parity ops on multiple bits
+            return mlir::failure();
+        }
+
+        bool any_not_operands = false;
+        bool negated = false;
+        llvm::SmallVector<mlir::Value> new_operands;
+
+        for (mlir::Value operand : op.getOperands()) {
+            if (ccirc::NotOp not_op =
+                    operand.getDefiningOp<ccirc::NotOp>()) {
+                any_not_operands = true;
+                negated = !negated;
+                new_operands.push_back(not_op.getOperand());
+            } else {
+                new_operands.push_back(operand);
+            }
+        }
+
+        if (!any_not_operands) {
+            return mlir::failure();
+        }
+
+        mlir::Location loc = op.getLoc();
+        mlir::Value parity_result =
+            ccirc::ParityOp::create(rewriter, loc, new_operands).getResult();
+        if (negated) {
+            rewriter.replaceOpWithNewOp<ccirc::NotOp>(op, parity_result);
+        } else {
+            rewriter.replaceOp(op, parity_result);
+        }
+        return mlir::success();
+    }
+};
+
+struct MergeParityOps : public mlir::OpRewritePattern<ccirc::ParityOp> {
+    using OpRewritePattern<ccirc::ParityOp>::OpRewritePattern;
+
+    mlir::LogicalResult matchAndRewrite(ccirc::ParityOp op,
+                                        mlir::PatternRewriter &rewriter) const override {
+        if (op.getResult().getType().getDim() != 1) {
+            // TODO: support parity ops on multiple bits
+            return mlir::failure();
+        }
+
+        bool any_parity_operands = false;
+        llvm::SmallVector<mlir::Value> new_operands;
+
+        for (mlir::Value operand : op.getOperands()) {
+            if (ccirc::ParityOp upstream_parity =
+                    operand.getDefiningOp<ccirc::ParityOp>()) {
+                any_parity_operands = true;
+                mlir::ValueRange upstream_operands =
+                    upstream_parity.getOperands();
+                new_operands.append(upstream_operands.begin(),
+                                    upstream_operands.end());
+            } else {
+                new_operands.push_back(operand);
+            }
+        }
+
+        if (!any_parity_operands) {
+            return mlir::failure();
+        }
+
+        rewriter.replaceOpWithNewOp<ccirc::ParityOp>(op, new_operands);
+        return mlir::success();
+    }
+};
+
+struct SimplifyPackPack : public mlir::OpRewritePattern<ccirc::WirePackOp> {
+    using OpRewritePattern<ccirc::WirePackOp>::OpRewritePattern;
+
+    mlir::LogicalResult matchAndRewrite(ccirc::WirePackOp pack,
+                                        mlir::PatternRewriter &rewriter) const override {
+        llvm::SmallVector<mlir::Value> new_operands;
+        bool ir_would_change = false;
+
+        for (mlir::Value wire : pack.getWires()) {
+            if (ccirc::WirePackOp pack = wire.getDefiningOp<ccirc::WirePackOp>()) {
+                ir_would_change = true;
+                mlir::ValueRange pack_wires = pack.getWires();
+                new_operands.append(pack_wires.begin(), pack_wires.end());
+            } else {
+                new_operands.push_back(wire);
+            }
+        }
+
+        if (!ir_would_change) {
+            return mlir::failure();
+        }
+
+        rewriter.replaceOpWithNewOp<ccirc::WirePackOp>(pack, new_operands);
+        return mlir::success();
+    }
+};
+
 struct SimplifyPackUnpack : public mlir::OpRewritePattern<ccirc::WireUnpackOp> {
     using OpRewritePattern<ccirc::WireUnpackOp>::OpRewritePattern;
 
@@ -65,7 +477,38 @@ struct SimplifyPackUnpack : public mlir::OpRewritePattern<ccirc::WireUnpackOp> {
         if (!pack) {
             return mlir::failure();
         }
-        rewriter.replaceOp(unpack, pack.getWires());
+
+        // Can't directly replace the result of this unpack with the pack
+        // operands because you could have a case like unpack(pack(a, b)) where
+        // a is a two-wire bundle.
+        llvm::SmallVector<mlir::Value> replace_with;
+        mlir::Location loc = unpack.getLoc();
+        for (mlir::Value pack_wire : pack.getWires()) {
+            ccirc::WireType ty = llvm::cast<ccirc::WireType>(pack_wire.getType());
+            if (ty.getDim() == 1) {
+                replace_with.push_back(pack_wire);
+            } else {
+                mlir::ValueRange unpacked = ccirc::WireUnpackOp::create(rewriter,
+                    loc, pack_wire).getWires();
+                replace_with.append(unpacked.begin(), unpacked.end());
+            }
+        }
+
+        rewriter.replaceOp(unpack, replace_with);
+        return mlir::success();
+    }
+};
+
+struct SimplifyTrivialUnpack : public mlir::OpRewritePattern<ccirc::WireUnpackOp> {
+    using OpRewritePattern<ccirc::WireUnpackOp>::OpRewritePattern;
+
+    mlir::LogicalResult matchAndRewrite(ccirc::WireUnpackOp unpack,
+                                        mlir::PatternRewriter &rewriter) const override {
+        if (unpack.getWire().getType().getDim() != 1) {
+            return mlir::failure();
+        }
+
+        rewriter.replaceOp(unpack, unpack.getWire());
         return mlir::success();
     }
 };
@@ -347,6 +790,14 @@ CircuitOp CircuitOp::buildInverseCircuit(mlir::RewriterBase &rewriter, mlir::Loc
     return inv_circ;
 }
 
+mlir::LogicalResult ConstantOp::verify() {
+    if (getValue().getBitWidth() != getResult().getType().getDim()) {
+        return emitOpError("dim of result type does not size of value");
+    }
+
+    return mlir::success();
+}
+
 mlir::LogicalResult ConstantOp::inferReturnTypes(
         mlir::MLIRContext *ctx,
         std::optional<mlir::Location> loc,
@@ -355,6 +806,10 @@ mlir::LogicalResult ConstantOp::inferReturnTypes(
     inferredReturnTypes.push_back(
         WireType::get(ctx, adaptor.getValue().getBitWidth()));
     return mlir::success();
+}
+
+mlir::OpFoldResult ConstantOp::fold(ConstantOp::FoldAdaptor adaptor) {
+    return getValueAttr();
 }
 
 #define BINARY_OP_VERIFY_AND_INFER(name) \
@@ -380,6 +835,11 @@ BINARY_OP_VERIFY_AND_INFER(And)
 BINARY_OP_VERIFY_AND_INFER(Or)
 BINARY_OP_VERIFY_AND_INFER(Xor)
 
+void AndOp::getCanonicalizationPatterns(mlir::RewritePatternSet &results,
+                                        mlir::MLIRContext *context) {
+    results.add<AndWithZeroPattern, AndWithOnePattern, DoubleAndPattern, AndWithNegationPattern>(context);
+}
+
 #define UNARY_OP_VERIFY_AND_INFER(name) \
     mlir::LogicalResult name##Op::verify() { \
         if (getOperand().getType() != getResult().getType()) { \
@@ -400,12 +860,160 @@ UNARY_OP_VERIFY_AND_INFER(Not)
 
 void NotOp::getCanonicalizationPatterns(mlir::RewritePatternSet &results,
                                         mlir::MLIRContext *context) {
-    results.add<DoubleNegationPattern>(context);
+    results.add<DoubleNegationPattern, NegateConstantPattern>(context);
+}
+
+mlir::LogicalResult ParityOp::verify() {
+    if (getOperands().empty()) {
+        return emitOpError("Parity needs at least one operand");
+    }
+    mlir::Type first_ty = getOperands()[0].getType();
+
+    for (mlir::Type operand_ty : getOperands().getTypes()) {
+        if (operand_ty != first_ty) {
+            return emitOpError("Operand wire sizes do not match");
+        }
+    }
+
+    return mlir::success();
+}
+mlir::LogicalResult ParityOp::inferReturnTypes(
+        mlir::MLIRContext *ctx,
+        std::optional<mlir::Location> loc,
+        ParityOp::Adaptor adaptor,
+        llvm::SmallVectorImpl<mlir::Type> &inferredReturnTypes) {
+    if (adaptor.getOperands().empty()) {
+        return mlir::failure();
+    }
+    inferredReturnTypes.push_back(adaptor.getOperands()[0].getType());
+    return mlir::success();
+}
+
+void ParityOp::getCanonicalizationPatterns(mlir::RewritePatternSet &results,
+                                           mlir::MLIRContext *context) {
+    results.add<PushNotThroughParity,
+                MergeParityOps, ParityWithZeroPattern,
+                ParitySingleOperandPattern,
+                ParityWithOnePattern, ParityWithDuplicates,
+                NestedParityPattern>(context);
+}
+
+#define ROTATE_OP_VERIFY_AND_INFER(name) \
+    mlir::LogicalResult name##Op::verify() { \
+        if (getValue().getType() != getResult().getType()) { \
+            return emitOpError("Value and output wire sizes do not match"); \
+        } \
+        return mlir::success(); \
+    } \
+    mlir::LogicalResult name##Op::inferReturnTypes( \
+            mlir::MLIRContext *ctx, \
+            std::optional<mlir::Location> loc, \
+            name##Op::Adaptor adaptor, \
+            llvm::SmallVectorImpl<mlir::Type> &inferredReturnTypes) { \
+        inferredReturnTypes.push_back(adaptor.getValue().getType()); \
+        return mlir::success(); \
+    }
+
+ROTATE_OP_VERIFY_AND_INFER(RotateLeft)
+ROTATE_OP_VERIFY_AND_INFER(RotateRight)
+
+mlir::LogicalResult AddOp::verify() {
+    if (getA().getType() != getB().getType()) {
+        return emitOpError("Both input wire sizes do not match");
+    }
+    if (getA().getType() != getSum().getType()) {
+        return emitOpError("Input and output wire sizes do not match");
+    }
+    return mlir::success();
+}
+
+mlir::LogicalResult AddOp::inferReturnTypes(
+        mlir::MLIRContext *ctx,
+        std::optional<mlir::Location> loc,
+        AddOp::Adaptor adaptor,
+        llvm::SmallVectorImpl<mlir::Type> &inferredReturnTypes) {
+    inferredReturnTypes.push_back(adaptor.getA().getType());
+    return mlir::success();
+}
+
+mlir::LogicalResult SubOp::verify() {
+    if (getA().getType() != getB().getType()) {
+        return emitOpError("Both input wire sizes do not match");
+    }
+    if (getA().getType() != getDiff().getType()) {
+        return emitOpError("Input and output wire sizes do not match");
+    }
+    return mlir::success();
+}
+
+mlir::LogicalResult SubOp::inferReturnTypes(
+        mlir::MLIRContext *ctx,
+        std::optional<mlir::Location> loc,
+        SubOp::Adaptor adaptor,
+        llvm::SmallVectorImpl<mlir::Type> &inferredReturnTypes) {
+    inferredReturnTypes.push_back(adaptor.getA().getType());
+    return mlir::success();
+}
+
+mlir::LogicalResult DoubleModOp::verify() {
+    if (getA().getType() != getResult().getType()) {
+        return emitOpError("Input and output wire sizes do not match");
+    }
+    if (!getModN()) {
+        return emitOpError("Modulus must be nonzero");
+    }
+    WireType wire_ty = llvm::cast<WireType>(getA().getType());
+    if (getModNAttr().getValue().getActiveBits() > wire_ty.getDim()) {
+        return emitOpError("Modulus does not fit in the input wires");
+    }
+    return mlir::success();
+}
+
+mlir::LogicalResult DoubleModOp::inferReturnTypes(
+        mlir::MLIRContext *ctx,
+        std::optional<mlir::Location> loc,
+        DoubleModOp::Adaptor adaptor,
+        llvm::SmallVectorImpl<mlir::Type> &inferredReturnTypes) {
+    inferredReturnTypes.push_back(adaptor.getA().getType());
+    return mlir::success();
+}
+
+mlir::LogicalResult AddModOp::verify() {
+    if (getA().getType() != getB().getType()) {
+        return emitOpError("Both input wire sizes do not match");
+    }
+    if (getA().getType() != getResult().getType()) {
+        return emitOpError("Input and output wire sizes do not match");
+    }
+    if (!getModN()) {
+        return emitOpError("Modulus must be nonzero");
+    }
+    WireType wire_ty = llvm::cast<WireType>(getA().getType());
+    if (getModNAttr().getValue().getActiveBits() > wire_ty.getDim()) {
+        return emitOpError("Modulus does not fit in the input wires");
+    }
+    return mlir::success();
+}
+
+mlir::LogicalResult AddModOp::inferReturnTypes(
+        mlir::MLIRContext *ctx,
+        std::optional<mlir::Location> loc,
+        AddModOp::Adaptor adaptor,
+        llvm::SmallVectorImpl<mlir::Type> &inferredReturnTypes) {
+    inferredReturnTypes.push_back(adaptor.getA().getType());
+    return mlir::success();
 }
 
 mlir::LogicalResult ModMulOp::verify() {
     if (getY().getType() != getProduct().getType()) {
         return emitOpError("Input and output wire sizes do not match");
+    }
+    if (!getModN()) {
+        return emitOpError("Modulus must be nonzero");
+    }
+    WireType wire_ty = llvm::cast<WireType>(getY().getType());
+    if (getModNAttr().getValue().getActiveBits() > wire_ty.getDim()) {
+        return emitOpError("Modulus does not fit in the input wires");
     }
     return mlir::success();
 }
@@ -458,7 +1066,24 @@ mlir::LogicalResult WireUnpackOp::inferReturnTypes(
 
 void WireUnpackOp::getCanonicalizationPatterns(
         mlir::RewritePatternSet &results, mlir::MLIRContext *context) {
-    results.add<SimplifyPackUnpack>(context);
+    results.add<SimplifyPackPack, SimplifyPackUnpack, SimplifyTrivialUnpack>(context);
+}
+
+mlir::LogicalResult FuncPtrOp::verifySymbolUses(
+        mlir::SymbolTableCollection &sym_tab) {
+    llvm::StringRef circ_name = getValue();
+
+    // Try to find the referenced function.
+    CircuitOp circ = sym_tab.lookupNearestSymbolFrom<CircuitOp>(
+        getOperation(), mlir::StringAttr::get(getContext(), circ_name));
+    if (!circ) {
+        return emitOpError() << "reference to undefined circuit '" << circ_name
+                             << "'";
+    }
+
+    // TODO: verify that the type is correct
+
+    return mlir::success();
 }
 
 } // namespace ccirc
