@@ -627,7 +627,7 @@ impl fmt::Display for MetaBasis {
         recurse_attrs,
     ),
 }]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum MetaExpr {
     /// Another example:
     /// ```text
@@ -1116,6 +1116,140 @@ impl fmt::Display for MetaExpr {
             }
             MetaExpr::QLit { vec } => write!(f, "{}", vec),
             MetaExpr::BitLiteral { val, n_bits, .. } => write!(f, "bit[{}]({})", val, n_bits),
+        }
+    }
+}
+
+impl Clone for MetaExpr {
+    fn clone(&self) -> Self {
+        let mut executor = heap_master::Executor::new();
+        let spawner = executor.spawner();
+        executor.execute(self.clone_heap(spawner))
+    }
+}
+
+impl MetaExpr {
+    async fn clone_heap(&self, spawner: heap_master::Spawner<'_>) -> Self {
+        match self {
+            Self::ExprMacro { name, arg, dbg } => Self::ExprMacro {
+                name: name.clone(),
+                arg: Box::new(spawner.heapify(arg.clone_heap(spawner.clone())).await),
+                dbg: dbg.clone(),
+            },
+            Self::BasisMacro { name, arg, dbg } => Self::BasisMacro {
+                name: name.clone(),
+                arg: arg.clone(),
+                dbg: dbg.clone(),
+            },
+            Self::BroadcastTensor { val, factor, dbg } => Self::BroadcastTensor {
+                val: Box::new(spawner.heapify(val.clone_heap(spawner.clone())).await),
+                factor: factor.clone(),
+                dbg: dbg.clone(),
+            },
+            Self::Instantiate { name, param, dbg } => Self::Instantiate {
+                name: name.clone(),
+                param: param.clone(),
+                dbg: dbg.clone(),
+            },
+            Self::Repeat {
+                for_each,
+                iter_var,
+                upper_bound,
+                dbg,
+            } => Self::Repeat {
+                for_each: Box::new(spawner.heapify(for_each.clone_heap(spawner.clone())).await),
+                iter_var: iter_var.clone(),
+                upper_bound: upper_bound.clone(),
+                dbg: dbg.clone(),
+            },
+            Self::Variable { name, dbg } => Self::Variable {
+                name: name.clone(),
+                dbg: dbg.clone(),
+            },
+            Self::UnitLiteral { dbg } => Self::UnitLiteral { dbg: dbg.clone() },
+            Self::EmbedClassical {
+                func,
+                embed_kind,
+                dbg,
+            } => Self::EmbedClassical {
+                func: Box::new(spawner.heapify(func.clone_heap(spawner.clone())).await),
+                embed_kind: embed_kind.clone(),
+                dbg: dbg.clone(),
+            },
+            Self::Adjoint { func, dbg } => Self::Adjoint {
+                func: Box::new(spawner.heapify(func.clone_heap(spawner.clone())).await),
+                dbg: dbg.clone(),
+            },
+            Self::Pipe { lhs, rhs, dbg } => Self::Pipe {
+                lhs: Box::new(spawner.heapify(lhs.clone_heap(spawner.clone())).await),
+                rhs: Box::new(spawner.heapify(rhs.clone_heap(spawner.clone())).await),
+                dbg: dbg.clone(),
+            },
+            Self::Compose { inner, outer, dbg } => Self::Compose {
+                inner: Box::new(spawner.heapify(inner.clone_heap(spawner.clone())).await),
+                outer: Box::new(spawner.heapify(outer.clone_heap(spawner.clone())).await),
+                dbg: dbg.clone(),
+            },
+            Self::Measure { basis, dbg } => Self::Measure {
+                basis: basis.clone(),
+                dbg: dbg.clone(),
+            },
+            Self::Discard { dbg } => Self::Discard { dbg: dbg.clone() },
+            Self::BiTensor { left, right, dbg } => Self::BiTensor {
+                left: Box::new(spawner.heapify(left.clone_heap(spawner.clone())).await),
+                right: Box::new(spawner.heapify(right.clone_heap(spawner.clone())).await),
+                dbg: dbg.clone(),
+            },
+            Self::Tilt {
+                val,
+                angle_deg,
+                dbg,
+            } => Self::Tilt {
+                val: Box::new(spawner.heapify(val.clone_heap(spawner.clone())).await),
+                angle_deg: angle_deg.clone(),
+                dbg: dbg.clone(),
+            },
+            Self::BasisTranslation { bin, bout, dbg } => Self::BasisTranslation {
+                bin: bin.clone(),
+                bout: bout.clone(),
+                dbg: dbg.clone(),
+            },
+            Self::Predicated {
+                then_func,
+                else_func,
+                pred,
+                dbg,
+            } => Self::Predicated {
+                then_func: Box::new(spawner.heapify(then_func.clone_heap(spawner.clone())).await),
+                else_func: Box::new(spawner.heapify(else_func.clone_heap(spawner.clone())).await),
+                pred: pred.clone(),
+                dbg: dbg.clone(),
+            },
+            Self::NonUniformSuperpos { pairs, dbg } => Self::NonUniformSuperpos {
+                pairs: pairs.clone(),
+                dbg: dbg.clone(),
+            },
+            Self::Ensemble { pairs, dbg } => Self::Ensemble {
+                pairs: pairs.clone(),
+                dbg: dbg.clone(),
+            },
+            Self::Conditional {
+                then_expr,
+                else_expr,
+                cond,
+                dbg,
+            } => Self::Conditional {
+                then_expr: Box::new(spawner.heapify(then_expr.clone_heap(spawner.clone())).await),
+                else_expr: Box::new(spawner.heapify(else_expr.clone_heap(spawner.clone())).await),
+                cond: Box::new(spawner.heapify(cond.clone_heap(spawner.clone())).await),
+                dbg: dbg.clone(),
+            },
+            Self::QLit { vec } => Self::QLit { vec: vec.clone() },
+            Self::BitLiteral { val, n_bits, dbg } => Self::BitLiteral {
+                val: val.clone(),
+                n_bits: n_bits.clone(),
+                dbg: dbg.clone(),
+            },
         }
     }
 }

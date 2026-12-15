@@ -10,6 +10,8 @@ There are four ways we test the Qwerty compiler:
       $ cd qwerty_pyrt/
       $ python -m unittest qwerty.tests -v
       ```
+    * Very slow tests (e.g., `test_bv_overflow`) are skipped by default. To
+      include them, set `QWERTY_RUN_SLOW_TESTS=1`. CI sets this automatically.
     * To run individual unit tests, use the `-k` flag followed by the test name:
       ```
       $ python -m unittest qwerty.tests -k <test name>
