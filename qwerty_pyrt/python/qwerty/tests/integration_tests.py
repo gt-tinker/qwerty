@@ -548,6 +548,14 @@ class MetaInferIntegrationTests(unittest.TestCase):
                            "Too few correct answers")
         self.assertEqual(shots, sum(actual_histo.values()), "missing shots")
 
+    def test_bv_overflow(self):
+        from .integ.meta import bv_overflow
+        shots = 1
+        length = 2000
+        expected_histo = {bit[length](0b0): shots}
+        actual_histo = bv_overflow.test(shots, length)
+        self.assertEqual(expected_histo, actual_histo)
+
 @unittest.skipIf(should_skip, skip_msg)
 class ExampleIntegrationTests(unittest.TestCase):
     """
