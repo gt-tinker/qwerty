@@ -970,8 +970,14 @@ impl Measure {
     }
 
     pub fn typecheck(&self) -> Result<(Type, ComputeKind), TypeError> {
+        let mut executor = heap_master::Executor::new();
+        let spawner = executor.spawner();
+        executor.execute(self.typecheck_heap(spawner.clone()))
+    }
+
+    async fn typecheck_heap(&self, spawner: Spawner<'_>) -> Result<(Type, ComputeKind), TypeError> {
         let Measure { basis, .. } = self;
-        let basis_ty = basis.typecheck()?;
+        let basis_ty = basis.typecheck_heap(spawner.clone()).await?;
         self.calc_type(&basis_ty)
     }
 }
@@ -2912,6 +2918,11 @@ impl Vector {
 /// TODO: Enforce more quantum rules as per Qwerty basis specification.
 impl Basis {
     pub fn typecheck(&self) -> Result<Type, TypeError> {
+        let mut executor = heap_master::Executor::new();
+        let spawner = executor.spawner();
+        executor.execute(self.typecheck_heap(spawner))
+    }
+    async fn typecheck_heap(&self, spawner: Spawner<'_>) -> Result<Type, TypeError> {
         match self {
             Basis::BasisLiteral { vecs, dbg } => {
                 if vecs.is_empty() {
@@ -2981,36 +2992,38 @@ impl Basis {
                 elem_ty: RegKind::Basis,
                 dim: 0,
             }),
+            Basis::BasisTensor { bases, .. } => {
+                let mut total_dim: usize = 0;
+                for basis in bases {
+                    if let Type::RegType {
+                        elem_ty: RegKind::Basis,
+                        dim,
+                    } = spawner
+                        .heapify(basis.typecheck_heap(spawner.clone()))
+                        .await?
+                    {
+                        total_dim += dim;
+                    } else {
+                        return Err(TypeError {
+                            kind: TypeErrorKind::InvalidBasis,
+                            dbg: basis.get_dbg(),
+                        });
+                    };
+                }
 
-            Basis::BasisTensor { bases, .. } => bases
-                .iter()
-                .try_fold(0, |acc_dim, basis| {
-                    basis.typecheck().and_then(|ty| {
-                        if let Type::RegType {
-                            elem_ty: RegKind::Basis,
-                            dim,
-                        } = ty
-                        {
-                            Ok(acc_dim + dim)
-                        } else {
-                            Err(TypeError {
-                                kind: TypeErrorKind::InvalidBasis,
-                                dbg: basis.get_dbg(),
-                            })
-                        }
-                    })
-                })
-                .map(|total_dim| Type::RegType {
+                Ok(Type::RegType {
                     elem_ty: RegKind::Basis,
                     dim: total_dim,
-                }),
-
+                })
+            }
             Basis::ApplyBasisGenerator {
                 basis,
                 generator: generator @ BasisGenerator::Revolve { v1, v2, dbg },
                 ..
             } => {
-                let basis_ty = basis.typecheck()?;
+                let basis_ty = spawner
+                    .heapify(basis.typecheck_heap(spawner.clone()))
+                    .await?;
                 let basis_dim = if let Type::RegType {
                     elem_ty: RegKind::Basis,
                     dim,
