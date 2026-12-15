@@ -37,6 +37,7 @@ jobs:
         run: |
           export MLIR_DIR="$GITHUB_WORKSPACE/llvm22/lib/cmake/mlir"
           export QWERTY_BUILD_TESTS=true
+          export QWERTY_RUN_SLOW_TESTS=1
           python3 -m venv venv
           . venv/bin/activate
           cd qwerty_pyrt

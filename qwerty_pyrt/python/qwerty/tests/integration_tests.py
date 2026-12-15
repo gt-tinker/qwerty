@@ -10,6 +10,10 @@ from qwerty.err import QwertyTypeError, QwertyInternalError
 should_skip = bool(os.environ.get('SKIP_INTEGRATION_TESTS'))
 skip_msg = "Skipping integration tests as requested by $SKIP_INTEGRATION_TESTS"
 
+# Very slow tests only run when explicitly requested (e.g., in CI)
+run_slow = bool(os.environ.get('QWERTY_RUN_SLOW_TESTS'))
+slow_msg = "Skipping slow test. Set $QWERTY_RUN_SLOW_TESTS=1 to run it"
+
 @unittest.skipIf(should_skip, skip_msg)
 class NoMetaIntegrationTests(unittest.TestCase):
     """Integration tests that do not use metaQwerty features at all."""
@@ -548,6 +552,7 @@ class MetaInferIntegrationTests(unittest.TestCase):
                            "Too few correct answers")
         self.assertEqual(shots, sum(actual_histo.values()), "missing shots")
 
+    @unittest.skipUnless(run_slow, slow_msg)
     def test_bv_overflow(self):
         from .integ.meta import bv_overflow
         shots = 1
