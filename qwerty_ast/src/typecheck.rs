@@ -2922,7 +2922,7 @@ impl Basis {
                 }
 
                 let v1_ty = v1.typecheck()?;
-                let v2_ty = v1.typecheck()?;
+                let v2_ty = v2.typecheck()?;
 
                 if let Type::RegType { elem_ty, dim } = &v1_ty {
                     if *elem_ty != RegKind::Qubit {
